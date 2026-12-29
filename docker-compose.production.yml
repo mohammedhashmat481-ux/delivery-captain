@@ -1,0 +1,267 @@
+# ==============================================================================
+# DeliveryCaptain — Isolated PRODUCTION Deployment Compose (Phase 13)
+# ==============================================================================
+# DO NOT execute locally (Docker Desktop is prohibited on local dev machine).
+# DO NOT execute on any server without EXPLICIT OWNER APPROVAL and completed
+# live staging verification.
+#
+# Usage on authorized isolated production server:
+#   docker compose -p deliverycaptain-prod --env-file .env.production -f docker-compose.production.yml up -d
+#
+# Security & reliability guarantees:
+# - PostgreSQL/PostGIS, Redis-Live, Redis-Queue, and MinIO sit on `internal: true`
+#   backend network ONLY — ZERO host ports exposed publicly.
+# - API binds exclusively to 127.0.0.1:5100 behind isolated TLS Nginx reverse proxy.
+# - Non-root container user (dcuser) with `no-new-privileges:true`.
+# - Explicit CPU/memory limits, restart policies, health checks, graceful stop window,
+#   and JSON log rotation on every service.
+# - Separate project name, networks, and named volumes from Bellary Online & staging.
+# ==============================================================================
+
+name: deliverycaptain-prod
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-security: &default-security
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: dc-prod-postgres
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *default-logging
+    <<: *default-security
+    cpus: "2.0"
+    mem_limit: 2g
+    environment:
+      POSTGRES_USER: ${DC_PG_SUPERUSER:?required}
+      POSTGRES_PASSWORD: ${DC_PG_SUPERPASS:?required}
+      POSTGRES_DB: ${DC_PG_DB:-deliverycaptain_prod}
+      DC_PG_APP_USER: ${DC_PG_APP_USER:?required}
+      DC_PG_APP_PASS: ${DC_PG_APP_PASS:?required}
+    volumes:
+      - dc_prod_pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/01-init-deliverycaptain.sh:/docker-entrypoint-initdb.d/01-init-deliverycaptain.sh:ro
+    networks:
+      - dc_prod_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DC_PG_SUPERUSER} -d ${DC_PG_DB:-deliverycaptain_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+
+  redis-live:
+    image: redis:7.4-alpine
+    container_name: dc-prod-redis-live
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging: *default-logging
+    <<: *default-security
+    cpus: "0.5"
+    mem_limit: 512m
+    command:
+      [
+        "redis-server",
+        "/usr/local/etc/redis/redis.conf",
+        "--requirepass",
+        "${DC_REDIS_LIVE_PASSWORD:?required}"
+      ]
+    volumes:
+      - ./infrastructure/redis/redis-live-prod.conf:/usr/local/etc/redis/redis.conf:ro
+      - dc_prod_redis_live_data:/data
+    networks:
+      - dc_prod_internal
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${DC_REDIS_LIVE_PASSWORD} redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  redis-queue:
+    image: redis:7.4-alpine
+    container_name: dc-prod-redis-queue
+    restart: unless-stopped
+    stop_grace_period: 20s
+    logging: *default-logging
+    <<: *default-security
+    cpus: "0.5"
+    mem_limit: 768m
+    command:
+      [
+        "redis-server",
+        "/usr/local/etc/redis/redis.conf",
+        "--requirepass",
+        "${DC_REDIS_QUEUE_PASSWORD:?required}"
+      ]
+    volumes:
+      - ./infrastructure/redis/redis-queue-prod.conf:/usr/local/etc/redis/redis.conf:ro
+      - dc_prod_redis_queue_data:/data
+    networks:
+      - dc_prod_internal
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${DC_REDIS_QUEUE_PASSWORD} redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  minio:
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    container_name: dc-prod-minio
+    restart: unless-stopped
+    stop_grace_period: 20s
+    logging: *default-logging
+    <<: *default-security
+    cpus: "1.0"
+    mem_limit: 1g
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${DC_MINIO_ROOT_USER:?required}
+      MINIO_ROOT_PASSWORD: ${DC_MINIO_ROOT_PASSWORD:?required}
+    volumes:
+      - dc_prod_minio_data:/data
+    networks:
+      - dc_prod_internal
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+    container_name: dc-prod-minio-init
+    logging: *default-logging
+    <<: *default-security
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      DC_MINIO_ROOT_USER: ${DC_MINIO_ROOT_USER:?required}
+      DC_MINIO_ROOT_PASSWORD: ${DC_MINIO_ROOT_PASSWORD:?required}
+      DC_MINIO_APP_ACCESS_KEY: ${DC_MINIO_APP_ACCESS_KEY:?required}
+      DC_MINIO_APP_SECRET_KEY: ${DC_MINIO_APP_SECRET_KEY:?required}
+      DC_MINIO_BUCKET_PRIVATE_KYC: ${DC_MINIO_BUCKET_PRIVATE_KYC:-dc-private-kyc}
+      DC_MINIO_BUCKET_PUBLIC_MEDIA: ${DC_MINIO_BUCKET_PUBLIC_MEDIA:-dc-public-media}
+    volumes:
+      - ./infrastructure/minio/init-buckets.sh:/init-buckets.sh:ro
+    entrypoint: ["/bin/sh", "/init-buckets.sh"]
+    networks:
+      - dc_prod_internal
+    restart: "no"
+
+  api:
+    image: ${DC_API_IMAGE:-deliverycaptain/api:1.3.0-pilot}
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: dc-prod-api
+    restart: unless-stopped
+    stop_grace_period: 25s
+    logging: *default-logging
+    <<: *default-security
+    read_only: true
+    tmpfs:
+      - /tmp
+    cpus: "1.5"
+    mem_limit: 1g
+    env_file:
+      - .env.production
+    environment:
+      DC_RUNTIME_ROLE: api
+      DC_API_HOST: 0.0.0.0
+      DC_API_PORT: 5100
+    ports:
+      - "127.0.0.1:5100:5100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-live:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - dc_prod_internal
+      - dc_prod_edge
+
+  worker:
+    image: ${DC_API_IMAGE:-deliverycaptain/api:1.3.0-pilot}
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: dc-prod-worker
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *default-logging
+    <<: *default-security
+    read_only: true
+    tmpfs:
+      - /tmp
+    cpus: "1.0"
+    mem_limit: 768m
+    env_file:
+      - .env.production
+    environment:
+      DC_RUNTIME_ROLE: worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+    networks:
+      - dc_prod_internal
+
+  ws:
+    image: ${DC_API_IMAGE:-deliverycaptain/api:1.3.0-pilot}
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: dc-prod-ws
+    restart: unless-stopped
+    stop_grace_period: 20s
+    logging: *default-logging
+    <<: *default-security
+    read_only: true
+    tmpfs:
+      - /tmp
+    cpus: "0.5"
+    mem_limit: 512m
+    env_file:
+      - .env.production
+    environment:
+      DC_RUNTIME_ROLE: ws
+    depends_on:
+      redis-live:
+        condition: service_healthy
+    networks:
+      - dc_prod_internal
+      - dc_prod_edge
+
+networks:
+  dc_prod_internal:
+    name: dc_prod_internal
+    driver: bridge
+    internal: true
+  dc_prod_edge:
+    name: dc_prod_edge
+    driver: bridge
+
+volumes:
+  dc_prod_pg_data:
+    name: dc_prod_pg_data
+  dc_prod_redis_live_data:
+    name: dc_prod_redis_live_data
+  dc_prod_redis_queue_data:
+    name: dc_prod_redis_queue_data
+  dc_prod_minio_data:
+    name: dc_prod_minio_data

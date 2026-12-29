@@ -1,0 +1,45 @@
+{
+  "name": "deliverycaptain-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DeliveryCaptain — Independent Multi-Vendor Marketplace Delivery & Fulfilment Platform (Phase 1B Isolated Local Foundation)",
+  "packageManager": "pnpm@9.15.4",
+  "engines": {
+    "node": ">=20.11.0 <23.0.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @dc/api dev",
+    "dev:seller": "pnpm --filter @dc/seller-web dev",
+    "dev:ops": "pnpm --filter @dc/operations-admin dev",
+    "dev:rider": "pnpm --filter @dc/rider-android start",
+    "dev:customer-web": "pnpm --filter @dc/customer-web dev",
+    "dev:customer-android": "pnpm --filter @dc/customer-android start",
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "build:packages": "pnpm --filter \"./packages/*\" build",
+    "build:api": "pnpm --filter @dc/api build",
+    "build:web": "pnpm --filter @dc/seller-web build && pnpm --filter @dc/operations-admin build && pnpm --filter @dc/customer-web build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint --no-error-on-unmatched-pattern \"apps/*/src/**/*.{ts,tsx}\" \"packages/*/src/**/*.{ts,tsx}\" \"tests/**/*.ts\"",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,json,css}\" \"packages/**/*.{ts,tsx,json,css}\" \"tests/**/*.ts\" \"*.{json,yml,yaml,md}\"",
+    "format:check": "prettier --check \"apps/*/src/**/*.{ts,tsx}\" \"packages/*/src/**/*.{ts,tsx}\" \"tests/**/*.ts\"",
+    "test": "pnpm test:unit && pnpm test:integration",
+    "test:unit": "pnpm --filter @dc/shared-types test && pnpm --filter @dc/validation test && pnpm --filter @dc/ui-tokens test && pnpm --filter @dc/api test && pnpm --filter @dc/rider-android test && pnpm --filter @dc/seller-web test && pnpm --filter @dc/operations-admin test && pnpm --filter @dc/customer-web test && pnpm --filter @dc/customer-android test",
+    "test:integration": "pnpm --filter @dc/api test:integration",
+    "test:pg": "pnpm --filter @dc/api test:pg",
+    "prisma:validate": "pnpm --filter @dc/api prisma:validate",
+    "prisma:generate": "pnpm --filter @dc/api prisma:generate",
+    "prisma:migrate:local": "pnpm --filter @dc/api prisma:migrate:deploy",
+    "infra:up": "docker compose -p deliverycaptain -f docker-compose.yml up -d",
+    "infra:down": "docker compose -p deliverycaptain -f docker-compose.yml down",
+    "infra:ps": "docker compose -p deliverycaptain -f docker-compose.yml ps",
+    "infra:logs": "docker compose -p deliverycaptain -f docker-compose.yml logs --tail=100"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.22.0",
+    "eslint": "9.22.0",
+    "globals": "16.0.0",
+    "prettier": "3.5.3",
+    "typescript": "5.7.3",
+    "typescript-eslint": "8.26.1"
+  }
+}

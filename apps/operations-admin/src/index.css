@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+:root {
+  --dc-navy: #173B57;
+  --dc-coral: #FF7043;
+  --dc-white: #FFFFFF;
+  --dc-soft-grey: #F5F7FA;
+  --dc-success: #249B65;
+}
+
+body {
+  background-color: var(--dc-soft-grey);
+  color: #122333;
+  font-family: 'Inter', 'Noto Sans Kannada', 'Noto Sans Devanagari', system-ui, sans-serif;
+}

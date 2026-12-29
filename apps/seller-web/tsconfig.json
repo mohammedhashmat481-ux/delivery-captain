@@ -1,0 +1,7 @@
+{
+  "extends": "@dc/config/tsconfig.react.json",
+  "compilerOptions": {
+    "composite": true
+  },
+  "include": ["src"]
+}

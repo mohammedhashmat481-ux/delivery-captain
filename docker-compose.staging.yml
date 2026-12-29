@@ -1,0 +1,219 @@
+# ==============================================================================
+# DeliveryCaptain — Isolated STAGING Deployment Compose (Phase 12)
+# ==============================================================================
+# DO NOT execute locally (Docker Desktop is prohibited on local dev machine).
+# DO NOT execute on any server without explicit owner authorization.
+#
+# Usage on authorized isolated staging server:
+#   docker compose -p deliverycaptain-staging --env-file .env.staging -f docker-compose.staging.yml up -d
+#
+# Security guarantees:
+# - PostgreSQL/PostGIS, Redis-Live, Redis-Queue, and MinIO are on `internal: true`
+#   backend network ONLY — ZERO host ports exposed publicly.
+# - API binds exclusively to 127.0.0.1:5100 behind an isolated HTTPS reverse proxy.
+# - Separate project name, network, and named volumes from Bellary Online & local dev.
+# - JSON log rotation configured on every service.
+# ==============================================================================
+
+name: deliverycaptain-staging
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: dc-staging-postgres
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${DC_PG_SUPERUSER:?required}
+      POSTGRES_PASSWORD: ${DC_PG_SUPERPASS:?required}
+      POSTGRES_DB: ${DC_PG_DB:-deliverycaptain_staging}
+      DC_PG_APP_USER: ${DC_PG_APP_USER:?required}
+      DC_PG_APP_PASS: ${DC_PG_APP_PASS:?required}
+    volumes:
+      - dc_staging_pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/01-init-deliverycaptain.sh:/docker-entrypoint-initdb.d/01-init-deliverycaptain.sh:ro
+    networks:
+      - dc_staging_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DC_PG_SUPERUSER} -d ${DC_PG_DB:-deliverycaptain_staging}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  redis-live:
+    image: redis:7.4-alpine
+    container_name: dc-staging-redis-live
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      [
+        "redis-server",
+        "/usr/local/etc/redis/redis.conf",
+        "--requirepass",
+        "${DC_REDIS_LIVE_PASSWORD:?required}"
+      ]
+    volumes:
+      - ./infrastructure/redis/redis-live.conf:/usr/local/etc/redis/redis.conf:ro
+      - dc_staging_redis_live_data:/data
+    networks:
+      - dc_staging_internal
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${DC_REDIS_LIVE_PASSWORD} redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  redis-queue:
+    image: redis:7.4-alpine
+    container_name: dc-staging-redis-queue
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      [
+        "redis-server",
+        "/usr/local/etc/redis/redis.conf",
+        "--requirepass",
+        "${DC_REDIS_QUEUE_PASSWORD:?required}"
+      ]
+    volumes:
+      - ./infrastructure/redis/redis-queue.conf:/usr/local/etc/redis/redis.conf:ro
+      - dc_staging_redis_queue_data:/data
+    networks:
+      - dc_staging_internal
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${DC_REDIS_QUEUE_PASSWORD} redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  minio:
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    container_name: dc-staging-minio
+    restart: unless-stopped
+    logging: *default-logging
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${DC_MINIO_ROOT_USER:?required}
+      MINIO_ROOT_PASSWORD: ${DC_MINIO_ROOT_PASSWORD:?required}
+    volumes:
+      - dc_staging_minio_data:/data
+    networks:
+      - dc_staging_internal
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+    container_name: dc-staging-minio-init
+    logging: *default-logging
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      DC_MINIO_ROOT_USER: ${DC_MINIO_ROOT_USER:?required}
+      DC_MINIO_ROOT_PASSWORD: ${DC_MINIO_ROOT_PASSWORD:?required}
+      DC_MINIO_APP_ACCESS_KEY: ${DC_MINIO_APP_ACCESS_KEY:?required}
+      DC_MINIO_APP_SECRET_KEY: ${DC_MINIO_APP_SECRET_KEY:?required}
+      DC_MINIO_BUCKET_PRIVATE_KYC: ${DC_MINIO_BUCKET_PRIVATE_KYC:-dc-private-kyc}
+      DC_MINIO_BUCKET_PUBLIC_MEDIA: ${DC_MINIO_BUCKET_PUBLIC_MEDIA:-dc-public-media}
+    volumes:
+      - ./infrastructure/minio/init-buckets.sh:/init-buckets.sh:ro
+    entrypoint: ["/bin/sh", "/init-buckets.sh"]
+    networks:
+      - dc_staging_internal
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: dc-staging-api
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env.staging
+    environment:
+      DC_RUNTIME_ROLE: api
+      DC_API_HOST: 0.0.0.0
+      DC_API_PORT: 5100
+    ports:
+      - "127.0.0.1:5100:5100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-live:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - dc_staging_internal
+      - dc_staging_edge
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: dc-staging-worker
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env.staging
+    environment:
+      DC_RUNTIME_ROLE: worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+    networks:
+      - dc_staging_internal
+
+  ws:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: dc-staging-ws
+    restart: unless-stopped
+    logging: *default-logging
+    env_file:
+      - .env.staging
+    environment:
+      DC_RUNTIME_ROLE: ws
+    depends_on:
+      redis-live:
+        condition: service_healthy
+    networks:
+      - dc_staging_internal
+      - dc_staging_edge
+
+networks:
+  dc_staging_internal:
+    name: dc_staging_internal
+    driver: bridge
+    internal: true
+  dc_staging_edge:
+    name: dc_staging_edge
+    driver: bridge
+
+volumes:
+  dc_staging_pg_data:
+    name: dc_staging_pg_data
+  dc_staging_redis_live_data:
+    name: dc_staging_redis_live_data
+  dc_staging_redis_queue_data:
+    name: dc_staging_redis_queue_data
+  dc_staging_minio_data:
+    name: dc_staging_minio_data

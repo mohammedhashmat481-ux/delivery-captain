@@ -1,0 +1,144 @@
+# ==============================================================================
+# DeliveryCaptain — Isolated Local Development Infrastructure (Phase 1B)
+# ==============================================================================
+# Usage (ONLY manages DeliveryCaptain containers):
+#   docker compose -p deliverycaptain -f docker-compose.yml up -d
+#   docker compose -p deliverycaptain -f docker-compose.yml down
+#
+# Safety:
+# - Dedicated network (deliverycaptain_local_net) & named volumes.
+# - Bound exclusively to 127.0.0.1 on isolated high ports (55432, 56379, 56380, 59000-59001).
+# - NEVER connects to Bellary Online, VPS, or any external database.
+# ==============================================================================
+
+name: deliverycaptain
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: dc-local-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DC_PG_SUPERUSER:-dc_admin_local}
+      POSTGRES_PASSWORD: ${DC_PG_SUPERPASS:-dc_local_pg_superpass_dev_only}
+      POSTGRES_DB: ${DC_PG_DB:-deliverycaptain_dev}
+      DC_PG_APP_USER: ${DC_PG_APP_USER:-dc_app_local}
+      DC_PG_APP_PASS: ${DC_PG_APP_PASS:-dc_local_pg_apppass_dev_only}
+    ports:
+      - "127.0.0.1:${DC_PG_PORT:-55432}:5432"
+    volumes:
+      - dc_local_pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/01-init-deliverycaptain.sh:/docker-entrypoint-initdb.d/01-init-deliverycaptain.sh:ro
+    networks:
+      - deliverycaptain_local_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DC_PG_SUPERUSER:-dc_admin_local} -d ${DC_PG_DB:-deliverycaptain_dev}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  redis-live:
+    image: redis:7.4-alpine
+    container_name: dc-local-redis-live
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "/usr/local/etc/redis/redis.conf",
+        "--requirepass",
+        "${DC_REDIS_LIVE_PASSWORD:-dc_local_redis_live_pass_dev_only}"
+      ]
+    ports:
+      - "127.0.0.1:${DC_REDIS_LIVE_PORT:-56379}:6379"
+    volumes:
+      - ./infrastructure/redis/redis-live.conf:/usr/local/etc/redis/redis.conf:ro
+      - dc_local_redis_live_data:/data
+    networks:
+      - deliverycaptain_local_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${DC_REDIS_LIVE_PASSWORD:-dc_local_redis_live_pass_dev_only} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  redis-queue:
+    image: redis:7.4-alpine
+    container_name: dc-local-redis-queue
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "/usr/local/etc/redis/redis.conf",
+        "--requirepass",
+        "${DC_REDIS_QUEUE_PASSWORD:-dc_local_redis_queue_pass_dev_only}"
+      ]
+    ports:
+      - "127.0.0.1:${DC_REDIS_QUEUE_PORT:-56380}:6379"
+    volumes:
+      - ./infrastructure/redis/redis-queue.conf:/usr/local/etc/redis/redis.conf:ro
+      - dc_local_redis_queue_data:/data
+    networks:
+      - deliverycaptain_local_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${DC_REDIS_QUEUE_PASSWORD:-dc_local_redis_queue_pass_dev_only} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  minio:
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    container_name: dc-local-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${DC_MINIO_ROOT_USER:-dc_minio_root_local}
+      MINIO_ROOT_PASSWORD: ${DC_MINIO_ROOT_PASSWORD:-dc_local_minio_root_pass_dev_only}
+    ports:
+      - "127.0.0.1:${DC_MINIO_API_PORT:-59000}:9000"
+      - "127.0.0.1:${DC_MINIO_CONSOLE_PORT:-59001}:9001"
+    volumes:
+      - dc_local_minio_data:/data
+    networks:
+      - deliverycaptain_local_net
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+    container_name: dc-local-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      DC_MINIO_ROOT_USER: ${DC_MINIO_ROOT_USER:-dc_minio_root_local}
+      DC_MINIO_ROOT_PASSWORD: ${DC_MINIO_ROOT_PASSWORD:-dc_local_minio_root_pass_dev_only}
+      DC_MINIO_APP_ACCESS_KEY: ${DC_MINIO_APP_ACCESS_KEY:-dc_minio_app_local}
+      DC_MINIO_APP_SECRET_KEY: ${DC_MINIO_APP_SECRET_KEY:-dc_local_minio_app_secret_dev_only}
+      DC_MINIO_BUCKET_PRIVATE_KYC: ${DC_MINIO_BUCKET_PRIVATE_KYC:-dc-private-kyc}
+      DC_MINIO_BUCKET_PUBLIC_MEDIA: ${DC_MINIO_BUCKET_PUBLIC_MEDIA:-dc-public-media}
+    volumes:
+      - ./infrastructure/minio/init-buckets.sh:/init-buckets.sh:ro
+    entrypoint: ["/bin/sh", "/init-buckets.sh"]
+    networks:
+      - deliverycaptain_local_net
+    restart: "no"
+
+networks:
+  deliverycaptain_local_net:
+    name: deliverycaptain_local_net
+    driver: bridge
+
+volumes:
+  dc_local_pg_data:
+    name: dc_local_pg_data
+  dc_local_redis_live_data:
+    name: dc_local_redis_live_data
+  dc_local_redis_queue_data:
+    name: dc_local_redis_queue_data
+  dc_local_minio_data:
+    name: dc_local_minio_data

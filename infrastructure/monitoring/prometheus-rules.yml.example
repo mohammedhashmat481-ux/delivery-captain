@@ -1,0 +1,71 @@
+# ==============================================================================
+# DeliveryCaptain — Prometheus Alerting Rules Template (Phase 13)
+# ==============================================================================
+groups:
+  - name: deliverycaptain_production_alerts
+    rules:
+      - alert: DeliveryCaptainApiDown
+        expr: probe_success{job="dc_api_live"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DeliveryCaptain API liveness probe failing"
+          description: "/api/dc/v1/health/live has been unreachable for 1 minute."
+
+      - alert: DeliveryCaptainReadinessDegraded
+        expr: probe_success{job="dc_api_ready"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DeliveryCaptain readiness probe degraded"
+          description: "One or more backing services (PostgreSQL, Redis-Live, Redis-Queue, MinIO) reported DOWN."
+
+      - alert: DeliveryCaptainHighErrorRate
+        expr: sum(rate(http_requests_total{service="deliverycaptain-api",status=~"5.."}[5m])) / sum(rate(http_requests_total{service="deliverycaptain-api"}[5m])) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx error rate exceeds 2%"
+
+      - alert: DeliveryCaptainQueueDeadLetterDetected
+        expr: increase(dc_queue_dead_lettered_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "BullMQ / queue job moved to DEAD_LETTERED"
+
+      - alert: DeliveryCaptainPostgresConnectionsHigh
+        expr: pg_stat_activity_count{datname="deliverycaptain_prod"} > 16
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL active connections approaching pool cap (20)"
+
+      - alert: DeliveryCaptainDiskUsageHigh
+        expr: (1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})) > 0.85
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host disk utilization exceeds 85%"
+
+      - alert: DeliveryCaptainMemoryUsageHigh
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host memory utilization exceeds 85%"
+
+      - alert: DeliveryCaptainCpuUsageHigh
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host CPU utilization exceeds 85% for 15 minutes"

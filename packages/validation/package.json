@@ -1,0 +1,22 @@
+{
+  "name": "@dc/validation",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "module": "src/index.ts",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@dc/shared-types": "workspace:*",
+    "zod": "3.24.2"
+  },
+  "devDependencies": {
+    "@dc/config": "workspace:*",
+    "typescript": "5.7.3",
+    "vitest": "3.0.9"
+  }
+}
