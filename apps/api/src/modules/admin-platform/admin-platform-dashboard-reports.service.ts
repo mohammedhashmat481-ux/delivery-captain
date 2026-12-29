@@ -203,16 +203,27 @@ export class AdminPlatformDashboardReportsService {
       };
     }
 
+    const truncatedSources: string[] = [];
+    if (usersPage.pagination.total > usersPage.items.length) truncatedSources.push('users');
+    if (sellersPage.pagination.total > sellersPage.items.length) truncatedSources.push('sellers');
+    if (ordersPage.pagination.total > ordersPage.items.length) truncatedSources.push('orders');
+    if (ridersPage.pagination.total > ridersPage.items.length) truncatedSources.push('riders');
+    if (jobsPage.pagination.total > jobsPage.items.length) truncatedSources.push('deliveryJobs');
+    if (shipmentsPage.pagination.total > shipmentsPage.items.length) truncatedSources.push('shipments');
+    if (exceptionsPage.pagination.total > exceptionsPage.items.length) truncatedSources.push('exceptions');
+
     return {
       dateFilter: {
         from: typeof query.from === 'string' ? query.from : null,
         to: typeof query.to === 'string' ? query.to : null,
       },
       dataSourceNotice: 'All metrics computed live from DeliveryCaptain backend repositories.',
+      aggregationTruncated: truncatedSources.length > 0,
+      truncatedSources,
       platformOverview: {
         totalCustomers: customers.length,
         activeCustomers: activeCustomers.length,
-        totalSellers: sellersPage.items.length,
+        totalSellers: sellersPage.pagination.total,
         activeSellers: sellersPage.items.filter(
           (s) => s.onboardingStatus === SellerOnboardingStatus.APPROVED && s.isActive,
         ).length,

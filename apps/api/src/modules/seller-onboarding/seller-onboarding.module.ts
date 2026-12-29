@@ -62,6 +62,7 @@ import {
   SELLER_STAFF_REPOSITORY,
 } from '../../persistence/repositories/phase3.interfaces';
 import { AuditModule, AuditService } from '../audit/audit.module';
+import { RedisSecurityService } from '../redis-security/redis-security.module';
 import { IObjectStorageAdapter, OBJECT_STORAGE_ADAPTER } from '../storage/storage.module';
 import { UsersModule, UsersService } from '../users/users.module';
 import { SellerAccessService } from './seller-access.service';
@@ -154,6 +155,7 @@ export class SellerOnboardingService {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(OBJECT_STORAGE_ADAPTER) private readonly storage: IObjectStorageAdapter,
     @Inject(SellerAccessService) private readonly sellerAccess: SellerAccessService,
+    @Inject(RedisSecurityService) private readonly redisSecurity: RedisSecurityService,
   ) {}
 
   private assertValidTransition(from: SellerOnboardingStatus, to: SellerOnboardingStatus): void {
@@ -498,7 +500,7 @@ export class SellerOnboardingService {
       capability: 'PROFILE_WRITE',
     });
 
-    const upload = this.storage.prepareUpload({
+    const upload = await this.storage.createSignedUploadUrl({
       purpose: 'SELLER_DOCUMENT',
       ownerId: seller.id,
       mimeType: body.mimeType,
@@ -678,7 +680,7 @@ export class SellerOnboardingService {
     if (!doc) {
       throw new NotFoundException({ code: 'DOCUMENT_NOT_FOUND', message: 'Seller document not found.' });
     }
-    const token = this.storage.generatePrivateReadAccess({
+    const token = await this.storage.createSignedPrivateReadUrl({
       bucket: doc.storageBucket,
       objectKey: doc.objectKey,
       actorId: adminPrincipal.sub,
@@ -802,6 +804,18 @@ export class SellerOnboardingService {
         },
         tx,
       );
+
+      if (params.targetStatus === SellerOnboardingStatus.SUSPENDED) {
+        const userIdsToRevoke = new Set<string>();
+        if (updated.createdByUserId) userIdsToRevoke.add(updated.createdByUserId);
+        const staffList = await this.staffRepo.listBySeller(updated.id);
+        for (const s of staffList) {
+          userIdsToRevoke.add(s.userId);
+        }
+        await Promise.all(
+          Array.from(userIdsToRevoke).map((uid) => this.redisSecurity.revokeUserTokens(uid)),
+        );
+      }
 
       return { seller: updated };
     });

@@ -173,15 +173,17 @@ export class CustomerStorefrontService {
     const category = categoryMap.get(product.categoryId);
     const mode = this.resolveProductFulfilmentMode(category, seller, branch);
 
-    const variants: CustomerStorefrontVariantView[] = [];
-    for (const v of product.variants) {
-      if (!v.isActive) continue;
-      const inv = await this.inventoryRepo.findByBranchAndVariant(seller.id, branch.id, v.id);
+    const activeVariants = product.variants.filter((v) => v.isActive);
+    const invList = await Promise.all(
+      activeVariants.map((v) => this.inventoryRepo.findByBranchAndVariant(seller.id, branch.id, v.id)),
+    );
+    const variants: CustomerStorefrontVariantView[] = activeVariants.map((v, idx) => {
+      const inv = invList[idx] ?? null;
       const availQty = inv ? inv.availableQuantity : '0';
       const inStock =
         v.isAvailable &&
         (!v.trackInventory || (inv !== null && (Number(inv.availableQuantity) > 0 || inv.allowNegativeStock)));
-      variants.push({
+      return {
         id: v.id,
         name: v.name,
         sku: v.sku,
@@ -191,8 +193,8 @@ export class CustomerStorefrontService {
         isAvailable: v.isAvailable,
         availableQuantity: availQty,
         isInStock: inStock,
-      });
-    }
+      };
+    });
 
     const approvedImages = product.images
       .filter((img) => img.isApprovedPublic)
@@ -248,23 +250,24 @@ export class CustomerStorefrontService {
     ]);
 
     const categoryMap = new Map(categories.map((c) => [c.id, c]));
-    const allProducts: CustomerStorefrontProductView[] = [];
-
-    for (const seller of sellerData.sellers) {
-      const branches = sellerData.sellerBranches.get(seller.id) ?? [];
-      const primaryBranch = branches.find((b) => b.isOpen) ?? branches[0];
-      if (!primaryBranch) continue;
-
-      const prodRes = await this.catalogueRepo.listProductsForSellerPaginated(
-        seller.id,
-        {},
-        { page: 1, limit: 50, skip: 0, sortBy: 'createdAt', sortOrder: 'desc' },
-      );
-      for (const p of prodRes.items) {
-        if (!this.isCustomerVisibleProduct(p)) continue;
-        allProducts.push(await this.buildProductView(p, seller, primaryBranch, categoryMap));
-      }
-    }
+    // OPEN-005: parallelize seller catalogue reads & product view hydration
+    const perSellerProductLists = await Promise.all(
+      sellerData.sellers.map(async (seller) => {
+        const branches = sellerData.sellerBranches.get(seller.id) ?? [];
+        const primaryBranch = branches.find((b) => b.isOpen) ?? branches[0];
+        if (!primaryBranch) return [];
+        const prodRes = await this.catalogueRepo.listProductsForSellerPaginated(
+          seller.id,
+          {},
+          { page: 1, limit: 50, skip: 0, sortBy: 'createdAt', sortOrder: 'desc' },
+        );
+        const visible = prodRes.items.filter((p) => this.isCustomerVisibleProduct(p));
+        return Promise.all(
+          visible.map((p) => this.buildProductView(p, seller, primaryBranch, categoryMap)),
+        );
+      }),
+    );
+    const allProducts: CustomerStorefrontProductView[] = perSellerProductLists.flat();
 
     const sectionDefinitions: Array<{ key: BusinessCategory; title: string }> = [
       { key: BusinessCategory.FOOD, title: 'Food & Restaurants' },

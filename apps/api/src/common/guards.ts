@@ -12,6 +12,7 @@ import type { FastifyRequest } from 'fastify';
 import jwt from 'jsonwebtoken';
 import { PermissionCode, RoleCode } from '@dc/shared-types';
 import { AppEnvConfig } from '../config/env';
+import { RedisSecurityService } from '../modules/redis-security/redis-security.module';
 
 export interface AuthenticatedPrincipal {
   sub: string;
@@ -36,9 +37,12 @@ export const RequireAdminMfa = () => SetMetadata(REQUIRE_MFA_KEY, true);
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(@Inject(AppEnvConfig) private readonly config: AppEnvConfig) {}
+  constructor(
+    @Inject(AppEnvConfig) private readonly config: AppEnvConfig,
+    @Inject(RedisSecurityService) private readonly redisSecurity: RedisSecurityService,
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -48,22 +52,36 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
     const token = authHeader.slice(7).trim();
+    let decoded: AuthenticatedPrincipal;
     try {
-      const decoded = jwt.verify(token, this.config.DC_JWT_ACCESS_SECRET, {
+      decoded = jwt.verify(token, this.config.DC_JWT_ACCESS_SECRET, {
         issuer: 'deliverycaptain-api',
         algorithms: ['HS256'],
       }) as AuthenticatedPrincipal;
       if (!decoded?.sub || !Array.isArray(decoded.roles)) {
         throw new Error('Malformed JWT claims');
       }
-      req.principal = decoded;
-      return true;
+      if (typeof decoded.sessionId !== 'string' || decoded.sessionId.trim().length === 0) {
+        throw new Error('Missing required sessionId claim');
+      }
     } catch {
       throw new UnauthorizedException({
         code: 'UNAUTHORIZED',
         message: 'Invalid or expired access token.',
       });
     }
+
+    // OPEN-004: ALWAYS check Redis-Live (fail-closed) / in-memory session & user revocation list
+    const revoked = await this.redisSecurity.isRevoked(decoded.sessionId, decoded.sub);
+    if (revoked) {
+      throw new UnauthorizedException({
+        code: 'TOKEN_REVOKED',
+        message: 'Session has been revoked. Please sign in again.',
+      });
+    }
+
+    req.principal = decoded;
+    return true;
   }
 }
 

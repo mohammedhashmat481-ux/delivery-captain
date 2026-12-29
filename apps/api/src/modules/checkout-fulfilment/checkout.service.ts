@@ -54,6 +54,7 @@ import {
   PersistedPhase4OrderGroup,
 } from '../../persistence/repositories/phase4.interfaces';
 import { MockCarrierAdapter, MockPaymentAdapter } from '../adapters/adapters.module';
+import { CourierAdapterRegistry } from '../courier-logistics/mock-courier.adapters';
 import { AuditService } from '../audit/audit.module';
 import { FinancialLedgerService } from '../financial-foundation/ledger.service';
 import {
@@ -186,6 +187,7 @@ export class CheckoutService {
     @Inject(FinancialLedgerService) private readonly ledger: FinancialLedgerService,
     @Inject(MockPaymentAdapter) private readonly paymentAdapter: MockPaymentAdapter,
     @Inject(MockCarrierAdapter) private readonly carrierAdapter: MockCarrierAdapter,
+    @Inject(CourierAdapterRegistry) private readonly courierRegistry: CourierAdapterRegistry,
     @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
@@ -687,20 +689,40 @@ export class CheckoutService {
               fulfilmentGroupId,
               deliveryJobId,
             });
-          } else {
-            // Mode D — THIRD_PARTY_SHIPPING via MockCarrierAdapter ONLY
+          } else if (g.routing.fulfilmentMode === FulfilmentMode.THIRD_PARTY_SHIPPING) {
+            // Mode D — THIRD_PARTY_SHIPPING unified onto Phase 7 CourierAdapterRegistry (with idempotency key)
             const carrierShipmentId = crypto.randomUUID();
             const carrierIdemKey = `ship-${input.idempotencyKey}-${idx}`;
-            const booked = await this.carrierAdapter.createShipment({
-              shipmentId: carrierShipmentId,
-              codAmountMinor: codForThisDeliveryMinor,
-              idempotencyKey: carrierIdemKey,
-            });
             const carrierCode = g.routing.carrierEstimate?.carrierCode ?? 'MOCK_3PL_EXPRESS';
+            const totalQtyUnits = g.lines.reduce(
+              (sum, line) => sum + Math.max(1, Math.ceil(Number(line.qtyMilli) / 1000)),
+              0,
+            );
+            const estimatedWeightGrams = Math.max(250, totalQtyUnits * 350);
+            const registryAdapter = this.courierRegistry?.resolve(carrierCode);
+            const booked = registryAdapter
+              ? await registryAdapter.createShipment({
+                  shipmentId: carrierShipmentId,
+                  sellerOrderId,
+                  serviceCode: 'EXPRESS_AIR',
+                  pickupPincode: g.branch.pincode,
+                  dropPincode: input.deliveryAddress.pincode,
+                  weightGrams: estimatedWeightGrams,
+                  isCod,
+                  codAmountMinor: codForThisDeliveryMinor,
+                  idempotencyKey: carrierIdemKey,
+                })
+              : await this.carrierAdapter.createShipment({
+                  shipmentId: carrierShipmentId,
+                  codAmountMinor: codForThisDeliveryMinor,
+                  idempotencyKey: carrierIdemKey,
+                });
             carrierShipmentInput = {
               id: carrierShipmentId,
               carrierCode,
-              carrierAdapterName: this.carrierAdapter.providerName,
+              carrierAdapterName: registryAdapter
+                ? registryAdapter.adapterType
+                : this.carrierAdapter.providerName,
               isMockShipment: true,
               awbNumber: booked.awbNumber,
               idempotencyKey: carrierIdemKey,
@@ -720,6 +742,18 @@ export class CheckoutService {
               carrierShipmentId,
               awbNumber: booked.awbNumber,
               carrierCode,
+            });
+          } else if (g.routing.fulfilmentMode === FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT) {
+            // HIGH defect fix: NEVER allow Mode C to fall into Mode D CarrierShipment booking!
+            throw new BadRequestException({
+              code: 'MODE_C_CHECKOUT_NOT_WIRED',
+              message:
+                'HUB_CONSOLIDATED_SHIPMENT (Mode C) inbound consignment creation is not yet wired inside unified checkout. Keep DC_ENABLE_MODE_C_CHECKOUT=false or create consignments via Phase 10 hub endpoints.',
+            });
+          } else {
+            throw new BadRequestException({
+              code: 'UNSUPPORTED_FULFILMENT_MODE',
+              message: `Unsupported fulfilment mode: ${String(g.routing.fulfilmentMode)}.`,
             });
           }
 

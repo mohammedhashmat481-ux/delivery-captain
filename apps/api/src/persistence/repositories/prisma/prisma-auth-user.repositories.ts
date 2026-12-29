@@ -98,13 +98,16 @@ export class PrismaUserRepository implements IUserRepository {
   }
 
   async listPaginated(
-    filter: { status?: AccountStatus; sellerId?: string; search?: string },
+    filter: { status?: AccountStatus; sellerId?: string; search?: string; roleCodes?: RoleCode[] },
     pagination: PaginationParams<'createdAt' | 'fullName' | 'status'>,
   ): Promise<PaginatedResult<PersistedUser>> {
     const db = this.prisma.resolveClient();
     const where: Prisma.UserWhereInput = {
       ...(filter.status ? { status: filter.status } : {}),
       ...(filter.sellerId ? { sellerId: filter.sellerId } : {}),
+      ...(filter.roleCodes && filter.roleCodes.length > 0
+        ? { userRoles: { some: { role: { code: { in: filter.roleCodes } } } } }
+        : {}),
       ...(filter.search
         ? {
             OR: [

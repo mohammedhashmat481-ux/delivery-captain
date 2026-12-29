@@ -9,6 +9,7 @@ const envSchema = z.object({
   DC_API_PORT: z.coerce.number().int().min(1024).max(65535).default(5100),
   DC_API_PREFIX: z.string().default('/api/dc/v1'),
   DC_WS_PREFIX: z.string().default('/ws'),
+  DC_WS_PORT: z.coerce.number().int().min(1024).max(65535).default(5101),
   DC_CORS_ORIGINS: z
     .string()
     .default(
@@ -45,7 +46,19 @@ const envSchema = z.object({
   DC_REDIS_QUEUE_PASSWORD: z.string().default(''),
   DC_BULLMQ_PREFIX: z.string().min(2).max(40).default('dc'),
   DC_BULLMQ_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+  DC_REDIS_ENABLE_LIVE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  DC_REDIS_SECURITY_MODE: z.enum(['in-memory', 'redis']).default('in-memory'),
+  DC_RATE_LIMIT_FAIL_MODE: z.enum(['closed', 'open']).default('closed'),
+  DC_INVENTORY_EXPIRY_INTERVAL_MS: z.coerce.number().int().min(5000).max(3600000).default(60000),
+  DC_ENABLE_MODE_C_CHECKOUT: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 
+  DC_STORAGE_DRIVER: z.enum(['mock', 'minio']).default('mock'),
   DC_MINIO_ENDPOINT: z.string().url().default('http://127.0.0.1:59000'),
   DC_MINIO_APP_ACCESS_KEY: z.string().default('dc_minio_app_local'),
   DC_MINIO_APP_SECRET_KEY: z.string().default('local_dev_minio_secret_only'),
@@ -88,6 +101,7 @@ export class AppEnvConfig implements AppEnvShape {
   DC_API_PORT!: number;
   DC_API_PREFIX!: string;
   DC_WS_PREFIX!: string;
+  DC_WS_PORT!: number;
   DC_CORS_ORIGINS!: string;
   DC_TRUST_PROXY!: boolean;
   DC_COOKIE_SECURE!: boolean;
@@ -104,6 +118,12 @@ export class AppEnvConfig implements AppEnvShape {
   DC_REDIS_QUEUE_PASSWORD!: string;
   DC_BULLMQ_PREFIX!: string;
   DC_BULLMQ_CONCURRENCY!: number;
+  DC_REDIS_ENABLE_LIVE!: boolean;
+  DC_REDIS_SECURITY_MODE!: AppEnvShape['DC_REDIS_SECURITY_MODE'];
+  DC_RATE_LIMIT_FAIL_MODE!: AppEnvShape['DC_RATE_LIMIT_FAIL_MODE'];
+  DC_INVENTORY_EXPIRY_INTERVAL_MS!: number;
+  DC_ENABLE_MODE_C_CHECKOUT!: boolean;
+  DC_STORAGE_DRIVER!: AppEnvShape['DC_STORAGE_DRIVER'];
   DC_MINIO_ENDPOINT!: string;
   DC_MINIO_APP_ACCESS_KEY!: string;
   DC_MINIO_APP_SECRET_KEY!: string;
@@ -228,6 +248,19 @@ export function loadAppConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppEnvCo
       ) {
         throw new Error(
           'FATAL: Production must use dedicated production MinIO credentials (never local/staging).',
+        );
+      }
+      if (cfg.DC_REDIS_SECURITY_MODE !== 'redis') {
+        throw new Error(
+          'FATAL: Production requires DC_REDIS_SECURITY_MODE=redis (fail-closed JWT revocation & distributed rate limiting).',
+        );
+      }
+      if (cfg.DC_RATE_LIMIT_FAIL_MODE !== 'closed') {
+        throw new Error('FATAL: Production requires DC_RATE_LIMIT_FAIL_MODE=closed.');
+      }
+      if (cfg.DC_STORAGE_DRIVER !== 'minio') {
+        throw new Error(
+          'FATAL: Production requires DC_STORAGE_DRIVER=minio (mock storage is forbidden in production).',
         );
       }
     }

@@ -1,7 +1,9 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { BusinessCategory, FulfilmentMode } from '@dc/shared-types';
+import { AppEnvConfig } from '../../config/env';
 import { PersistedProductCategory, PersistedSellerBranch } from '../../persistence/repositories/phase3.interfaces';
 import { MockCarrierAdapter } from '../adapters/adapters.module';
+import { CourierAdapterRegistry } from '../courier-logistics/mock-courier.adapters';
 
 export interface FulfilmentRoutingDecision {
   fulfilmentMode: FulfilmentMode;
@@ -46,6 +48,8 @@ const LOCAL_DELIVERY_FEES_MINOR: Record<
 export class FulfilmentRoutingService {
   constructor(
     @Inject(MockCarrierAdapter) private readonly carrierAdapter: MockCarrierAdapter,
+    @Optional() @Inject(CourierAdapterRegistry) private readonly courierRegistry?: CourierAdapterRegistry,
+    @Optional() @Inject(AppEnvConfig) private readonly config?: AppEnvConfig,
   ) {}
 
   resolveDefaultModeForCategory(category: BusinessCategory): FulfilmentMode {
@@ -73,7 +77,10 @@ export class FulfilmentRoutingService {
       });
     }
 
-    if (input.requestedMode === FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT) {
+    if (
+      input.requestedMode === FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT &&
+      !this.config?.DC_ENABLE_MODE_C_CHECKOUT
+    ) {
       throw new BadRequestException({
         code: 'MODE_C_DEFERRED_TO_PHASE_7',
         message:
@@ -114,11 +121,39 @@ export class FulfilmentRoutingService {
       resolvedMode = FulfilmentMode.LOCAL_STORE_DELIVERY;
     }
 
-    if (resolvedMode === FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT) {
+    if (
+      resolvedMode === FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT &&
+      !this.config?.DC_ENABLE_MODE_C_CHECKOUT
+    ) {
       throw new BadRequestException({
         code: 'MODE_C_DEFERRED_TO_PHASE_7',
         message: 'HUB_CONSOLIDATED_SHIPMENT (Mode C) is deferred to Phase 7.',
       });
+    }
+
+    if (
+      resolvedMode === FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT &&
+      this.config?.DC_ENABLE_MODE_C_CHECKOUT
+    ) {
+      const hasPerishable = input.categories.some(
+        (c) =>
+          c.marketplaceVertical === BusinessCategory.FOOD ||
+          c.marketplaceVertical === BusinessCategory.MILK_ESSENTIALS ||
+          c.marketplaceVertical === BusinessCategory.VEGETABLES_FRUITS,
+      );
+      if (hasPerishable) {
+        throw new BadRequestException({
+          code: 'MODE_C_PERISHABLE_NOT_ELIGIBLE',
+          message: 'Perishable categories cannot be routed via HUB_CONSOLIDATED_SHIPMENT (Mode C).',
+        });
+      }
+      return {
+        fulfilmentMode: FulfilmentMode.HUB_CONSOLIDATED_SHIPMENT,
+        deliveryFeeMinor: 4000n,
+        etaLabel: '2–4 business days (Hub Consolidated — Mode C Opt-In)',
+        promisedEtaAt: new Date(Date.now() + 4 * 24 * 60 * 60 * 1000),
+        codSupported: true,
+      };
     }
 
     if (!input.branch.supportedFulfilmentModes.includes(resolvedMode)) {
@@ -167,8 +202,55 @@ export class FulfilmentRoutingService {
       };
     }
 
-    // Mode D — THIRD_PARTY_SHIPPING (Mock Carrier Adapter ONLY — never calls live courier API)
+    // Mode D — THIRD_PARTY_SHIPPING unified onto Phase 7 CourierAdapterRegistry (MOCK_3PL_EXPRESS -> MockExpressAirAdapter)
     const estimatedWeightGrams = Math.max(250, input.itemCount * 350);
+    const registryAdapter = this.courierRegistry?.resolve('MOCK_3PL_EXPRESS');
+    if (registryAdapter) {
+      const regCheck = await registryAdapter.checkServiceability({
+        pickupPincode: input.branch.pincode,
+        dropPincode: input.deliveryAddress.pincode,
+        weightGrams: estimatedWeightGrams,
+        lengthCm: 20,
+        widthCm: 15,
+        heightCm: 10,
+        declaredValueMinor: input.itemSubtotalMinor,
+        isCod: input.isCodRequested,
+        codAmountMinor: input.isCodRequested ? input.itemSubtotalMinor : 0n,
+      });
+      if (!regCheck.serviceable) {
+        throw new BadRequestException({
+          code: 'CARRIER_NOT_SERVICEABLE',
+          message:
+            regCheck.failureReason ??
+            `Third-party courier delivery is not serviceable between PIN ${input.branch.pincode} and ${input.deliveryAddress.pincode}.`,
+        });
+      }
+      if (input.isCodRequested && !regCheck.codAvailable) {
+        throw new BadRequestException({
+          code: 'CARRIER_COD_NOT_SUPPORTED',
+          message: 'Requested COD amount is not eligible for third-party courier shipping.',
+        });
+      }
+      const minDays = regCheck.estimatedDaysMin ?? 2;
+      const maxDays = regCheck.estimatedDaysMax ?? 4;
+      // Preserve existing Phase 4 checkout shipping fee policy (₹45 <= 1kg, ₹75 > 1kg) until owner approves new pricing table
+      const unifiedCheckoutFeeMinor = estimatedWeightGrams > 1000 ? 7500n : 4500n;
+      return {
+        fulfilmentMode: FulfilmentMode.THIRD_PARTY_SHIPPING,
+        deliveryFeeMinor: unifiedCheckoutFeeMinor,
+        etaLabel: `${minDays}–${maxDays} business days (Third-Party Courier — Unified Registry Mock)`,
+        promisedEtaAt: new Date(now + maxDays * 24 * 60 * 60 * 1000),
+        codSupported: regCheck.codAvailable,
+        carrierEstimate: {
+          carrierCode: regCheck.providerCode,
+          carrierAdapterName: registryAdapter.adapterType,
+          estimatedDaysMin: minDays,
+          estimatedDaysMax: maxDays,
+          isMock: true,
+        },
+      };
+    }
+
     const carrierCheck = await this.carrierAdapter.checkServiceability({
       pickupPin: input.branch.pincode,
       dropPin: input.deliveryAddress.pincode,

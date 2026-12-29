@@ -1,8 +1,6 @@
 import {
   BadRequestException,
   ForbiddenException,
-  HttpException,
-  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -51,13 +49,12 @@ import { FulfilmentRoutingService } from '../checkout-fulfilment/fulfilment-rout
 import { OrderFulfilmentService } from '../checkout-fulfilment/order-fulfilment.service';
 import { CourierShipmentAndPickupService } from '../courier-logistics/courier-shipment-pickup.service';
 import { parseDecimalToMilliUnits } from '../inventory/inventory.module';
+import { RedisSecurityService } from '../redis-security/redis-security.module';
 import { UsersService } from '../users/users.module';
 import { CustomerNotificationsService } from './customer-notifications.service';
 
 @Injectable()
 export class CustomerAccountCartTrackingService {
-  private readonly authRateCounters = new Map<string, number[]>();
-
   constructor(
     @Inject(PHASE8_CUSTOMER_REPOSITORY) private readonly repo: IPhase8CustomerRepository,
     @Inject(TRANSACTION_MANAGER) private readonly txManager: TransactionManager,
@@ -81,30 +78,16 @@ export class CustomerAccountCartTrackingService {
     private readonly courierShipmentService: CourierShipmentAndPickupService,
     @Inject(CustomerNotificationsService)
     private readonly notifications: CustomerNotificationsService,
+    @Inject(RedisSecurityService)
+    private readonly redisSecurity: RedisSecurityService,
   ) {}
 
-  private assertRateLimit(key: string, max = 5, windowMs = 60_000): void {
-    const now = Date.now();
-    if (this.authRateCounters.size > 5_000) {
-      for (const [k, timestamps] of this.authRateCounters.entries()) {
-        const active = timestamps.filter((ts) => now - ts < windowMs);
-        if (active.length === 0) this.authRateCounters.delete(k);
-        else this.authRateCounters.set(k, active);
-      }
-      if (this.authRateCounters.size > 10_000) {
-        const oldestKey = this.authRateCounters.keys().next().value;
-        if (oldestKey !== undefined) this.authRateCounters.delete(oldestKey);
-      }
-    }
-    const recent = (this.authRateCounters.get(key) ?? []).filter((ts) => now - ts < windowMs);
-    if (recent.length >= max) {
-      throw new HttpException(
-        { code: 'RATE_LIMITED', message: 'Too many requests. Please try again later.' },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-    recent.push(now);
-    this.authRateCounters.set(key, recent);
+  private async assertRateLimit(key: string, max = 5, windowMs = 60_000): Promise<void> {
+    await this.redisSecurity.assertRateLimit({
+      key: `cust:${key}`,
+      maxAttempts: max,
+      windowMs,
+    });
   }
 
   /* ============================================================================
@@ -123,7 +106,7 @@ export class CustomerAccountCartTrackingService {
     },
     ipAddress?: string,
   ) {
-    this.assertRateLimit(`reg:${ipAddress ?? 'local'}:${body.phoneE164}`, 5, 60_000);
+    await this.assertRateLimit(`reg:${ipAddress ?? 'local'}:${body.phoneE164}`, 5, 60_000);
 
     // Strictly force RoleCode.CUSTOMER — NEVER accept role from frontend!
     const user = await this.txManager.runInTransaction(async (tx) => {
@@ -185,7 +168,7 @@ export class CustomerAccountCartTrackingService {
   }
 
   async requestPasswordReset(identifier: string, ipAddress?: string) {
-    this.assertRateLimit(`pwreset:${ipAddress ?? 'local'}:${identifier.toLowerCase()}`, 5, 60_000);
+    await this.assertRateLimit(`pwreset:${ipAddress ?? 'local'}:${identifier.toLowerCase()}`, 5, 60_000);
 
     const user = await this.usersService.findByIdentifier(identifier);
     if (user && user.status === AccountStatus.ACTIVE && user.roles.includes(RoleCode.CUSTOMER)) {
@@ -439,16 +422,48 @@ export class CustomerAccountCartTrackingService {
     let itemsSubtotalMinor = 0n;
     let unavailableCount = 0;
 
+    // OPEN-005: deduplicate & parallelize per-request entity lookups inside getCart (zero stale cache)
+    const uniqueSellerIds = [...new Set(rawItems.map((ci) => ci.sellerId))];
+    const uniqueBranchKeys = [...new Set(rawItems.map((ci) => `${ci.sellerId}::${ci.branchId}`))];
+    const uniqueProductKeys = [...new Set(rawItems.map((ci) => `${ci.sellerId}::${ci.productId}`))];
+    const uniqueInvKeys = [
+      ...new Set(rawItems.map((ci) => `${ci.sellerId}::${ci.branchId}::${ci.variantId}`)),
+    ];
+
+    const [sellerEntries, branchEntries, productEntries, invEntries] = await Promise.all([
+      Promise.all(
+        uniqueSellerIds.map(async (id) => [id, await this.sellerRepo.findSellerById(id)] as const),
+      ),
+      Promise.all(
+        uniqueBranchKeys.map(async (k) => {
+          const [sId, bId] = k.split('::');
+          return [k, await this.branchRepo.findBranchById(sId!, bId!)] as const;
+        }),
+      ),
+      Promise.all(
+        uniqueProductKeys.map(async (k) => {
+          const [sId, pId] = k.split('::');
+          return [k, await this.catalogueRepo.findProductByIdForSeller(sId!, pId!)] as const;
+        }),
+      ),
+      Promise.all(
+        uniqueInvKeys.map(async (k) => {
+          const [sId, bId, vId] = k.split('::');
+          return [k, await this.inventoryRepo.findByBranchAndVariant(sId!, bId!, vId!)] as const;
+        }),
+      ),
+    ]);
+    const sellerCache = new Map(sellerEntries);
+    const branchCache = new Map(branchEntries);
+    const productCache = new Map(productEntries);
+    const invCache = new Map(invEntries);
+
     for (const ci of rawItems) {
-      const seller = await this.sellerRepo.findSellerById(ci.sellerId);
-      const branch = await this.branchRepo.findBranchById(ci.sellerId, ci.branchId);
-      const product = await this.catalogueRepo.findProductByIdForSeller(ci.sellerId, ci.productId);
+      const seller = sellerCache.get(ci.sellerId) ?? null;
+      const branch = branchCache.get(`${ci.sellerId}::${ci.branchId}`) ?? null;
+      const product = productCache.get(`${ci.sellerId}::${ci.productId}`) ?? null;
       const variant = product?.variants.find((v) => v.id === ci.variantId) ?? null;
-      const inv = await this.inventoryRepo.findByBranchAndVariant(
-        ci.sellerId,
-        ci.branchId,
-        ci.variantId,
-      );
+      const inv = invCache.get(`${ci.sellerId}::${ci.branchId}::${ci.variantId}`) ?? null;
 
       let unavailableReason: string | null = null;
       if (!seller || seller.onboardingStatus !== SellerOnboardingStatus.APPROVED || !seller.isActive) {

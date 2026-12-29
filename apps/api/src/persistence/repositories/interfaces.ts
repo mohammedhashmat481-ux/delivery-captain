@@ -46,7 +46,7 @@ export interface IUserRepository {
     tx?: PersistenceTx,
   ): Promise<PersistedUser>;
   listPaginated(
-    filter: { status?: AccountStatus; sellerId?: string; search?: string },
+    filter: { status?: AccountStatus; sellerId?: string; search?: string; roleCodes?: RoleCode[] },
     pagination: PaginationParams<'createdAt' | 'fullName' | 'status'>,
   ): Promise<PaginatedResult<PersistedUser>>;
 }

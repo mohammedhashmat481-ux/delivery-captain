@@ -866,9 +866,10 @@ export class DeliveryExecutionService {
         }
 
         // Optional private POD photo (strictly dc-private-kyc, never public!)
-        let photoUpload: ReturnType<IObjectStorageAdapter['prepareUpload']> | null = null;
+        let photoUpload: Awaited<ReturnType<IObjectStorageAdapter['createSignedUploadUrl']>> | null =
+          null;
         if (input.photoMimeType && input.photoFileSizeBytes) {
-          photoUpload = this.storage.prepareUpload({
+          photoUpload = await this.storage.createSignedUploadUrl({
             purpose: 'POD_PHOTO',
             ownerId: workingJob.id,
             mimeType: input.photoMimeType,
@@ -1047,7 +1048,7 @@ export class DeliveryExecutionService {
       });
     }
 
-    return this.storage.generatePrivateReadAccess({
+    return this.storage.createSignedPrivateReadUrl({
       bucket: job.proof.photoStorageBucket,
       objectKey: job.proof.photoObjectKey,
       actorId: principal.sub,

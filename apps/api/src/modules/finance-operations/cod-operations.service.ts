@@ -599,7 +599,7 @@ export class CodOperationsService {
         let evidenceObjectKey: string | null = null;
         if (input.evidenceFileName && input.evidenceBase64) {
           const byteSize = Math.max(1, Buffer.from(input.evidenceBase64, 'base64').byteLength);
-          const uploaded = this.storage.prepareUpload({
+          const uploaded = await this.storage.createSignedUploadUrl({
             purpose: 'COD_RECEIPT',
             ownerId: rider.id,
             mimeType: input.evidenceMimeType ?? 'image/jpeg',

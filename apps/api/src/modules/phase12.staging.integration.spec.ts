@@ -603,12 +603,26 @@ describe('Phase 12 Staging Preparation, Environment Guards & End-to-End Integrat
       payload: { refreshToken: sellerARefresh },
     });
     expect(logoutRes.statusCode).toBe(200);
+    // OPEN-004 verified end-to-end: logged-out access JWT is immediately rejected
+    const replayAccess = await app.inject({
+      method: 'GET',
+      url: '/api/dc/v1/auth/me',
+      headers: { authorization: `Bearer ${sellerAToken}` },
+    });
+    expect(replayAccess.statusCode).toBe(401);
+    expect(JSON.parse(replayAccess.body).error.code).toBe('TOKEN_REVOKED');
     const replayRefresh = await app.inject({
       method: 'POST',
       url: '/api/dc/v1/auth/refresh',
       payload: { refreshToken: sellerARefresh },
     });
     expect(replayRefresh.statusCode).toBe(401);
+
+    // Re-authenticate sellerA for subsequent end-to-end workflow test
+    const sellerARelogin = await loginRaw('seller.a@deliverycaptain.local');
+    expect(sellerARelogin.statusCode).toBe(200);
+    sellerAToken = JSON.parse(sellerARelogin.body).data.accessToken;
+    sellerARefresh = JSON.parse(sellerARelogin.body).data.refreshToken;
   });
 
   it('runs end-to-end Workflows 1–4 (multi-seller COD, seller prep, rider delivery, ops reconcile) and verifies OPEN-001 & OPEN-002', async () => {

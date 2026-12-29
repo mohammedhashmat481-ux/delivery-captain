@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { loadAppConfig } from '../../config/env';
-import { QueueLifecycleService } from './queue.module';
+import { BullMqQueueAdapter, QueueLifecycleService } from './queue.module';
 
 describe('QueueLifecycleService (Phase 12 Queue Reliability)', () => {
   it('enforces duplicate job protection via dedupeKey', async () => {
     const cfg = loadAppConfig({});
-    const queue = new QueueLifecycleService(cfg);
+    const queue = new QueueLifecycleService(cfg, new BullMqQueueAdapter(cfg));
     queue.registerHandler('outbox-dispatch', async () => undefined);
 
     const first = queue.enqueue('outbox-dispatch', 'publish', { eventId: 'ev-1' }, { dedupeKey: 'ev-1' });
@@ -22,7 +22,7 @@ describe('QueueLifecycleService (Phase 12 Queue Reliability)', () => {
 
   it('retries failed jobs and moves exhausted jobs to DEAD_LETTERED', async () => {
     const cfg = loadAppConfig({});
-    const queue = new QueueLifecycleService(cfg);
+    const queue = new QueueLifecycleService(cfg, new BullMqQueueAdapter(cfg));
     let calls = 0;
     queue.registerHandler('webhooks-retry', async () => {
       calls += 1;
@@ -43,7 +43,7 @@ describe('QueueLifecycleService (Phase 12 Queue Reliability)', () => {
 
   it('enforces job timeout and graceful drain shutdown', async () => {
     const cfg = loadAppConfig({});
-    const queue = new QueueLifecycleService(cfg);
+    const queue = new QueueLifecycleService(cfg, new BullMqQueueAdapter(cfg));
     queue.registerHandler('inventory-expire-reservations', async () => {
       await new Promise((r) => setTimeout(r, 200));
     });

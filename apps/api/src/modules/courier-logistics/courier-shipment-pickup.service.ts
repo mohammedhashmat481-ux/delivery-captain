@@ -775,7 +775,7 @@ export class CourierShipmentAndPickupService {
         awbNumber: shipment.awbNumber,
         sellerOrderId: shipment.sellerOrderId,
       });
-      const prepared = this.storage.prepareUpload({
+      const prepared = await this.storage.createSignedUploadUrl({
         purpose: 'CARRIER_LABEL',
         ownerId: shipment.sellerId,
         mimeType: 'application/pdf',
@@ -789,7 +789,7 @@ export class CourierShipmentAndPickupService {
       });
     }
 
-    const signedRead = this.storage.generatePrivateReadAccess({
+    const signedRead = await this.storage.createSignedPrivateReadUrl({
       bucket: updated.labelBucket ?? 'dc-private-kyc',
       objectKey: updated.labelObjectKey!,
       actorId: principal.sub,

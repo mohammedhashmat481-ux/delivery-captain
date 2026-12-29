@@ -23,6 +23,7 @@ import { OrderPersistenceModule } from './modules/order-persistence/order-persis
 import { OutboxModule } from './modules/outbox/outbox.module';
 import { PermissionsModule } from './modules/permissions/permissions.module';
 import { QueueModule } from './modules/queue/queue.module';
+import { RedisSecurityModule } from './modules/redis-security/redis-security.module';
 import { RiskLimitsModule } from './modules/risk-limits/risk-limits.module';
 import { RolesModule } from './modules/roles/roles.module';
 import { SellerOnboardingModule } from './modules/seller-onboarding/seller-onboarding.module';
@@ -50,6 +51,7 @@ class CoreFoundationGlobalModule {}
     CoreFoundationGlobalModule,
     PrismaModule,
     StorageModule,
+    RedisSecurityModule,
     QueueModule,
     HealthModule,
     AuditModule,

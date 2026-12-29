@@ -6,7 +6,6 @@ import {
   ForbiddenException,
   Get,
   HttpCode,
-  HttpException,
   HttpStatus,
   Inject,
   Injectable,
@@ -43,6 +42,7 @@ import {
 } from '../../persistence/repositories/interfaces';
 import { AuditModule, AuditService } from '../audit/audit.module';
 import { PermissionsModule, PermissionsService } from '../permissions/permissions.module';
+import { RedisSecurityService } from '../redis-security/redis-security.module';
 import { RolesModule, RolesService } from '../roles/roles.module';
 import { UsersModule, UsersService } from '../users/users.module';
 
@@ -51,9 +51,6 @@ const DUMMY_SCRYPT_HASH =
 
 @Injectable()
 export class AuthService {
-  // Ephemeral sliding-window rate-limit counter (non-authoritative; Redis-Live backed in Phase 3)
-  private readonly loginAttempts = new Map<string, number[]>();
-
   constructor(
     @Inject(AppEnvConfig) private readonly config: AppEnvConfig,
     @Inject(UsersService) private readonly usersService: UsersService,
@@ -63,34 +60,19 @@ export class AuthService {
     @Inject(AUTH_SESSION_REPOSITORY) private readonly sessionRepo: IAuthSessionRepository,
     @Inject(ADMIN_MFA_REPOSITORY) private readonly mfaRepo: IAdminMfaRepository,
     @Inject(TRANSACTION_MANAGER) private readonly txManager: TransactionManager,
+    @Inject(RedisSecurityService) private readonly redisSecurity: RedisSecurityService,
   ) {}
 
-  private checkLoginRateLimit(rateKey: string, maxAttempts = 5, windowMs = 60_000): void {
-    const now = Date.now();
-    // Periodically prune expired keys to prevent unbounded memory growth under identifier spraying
-    if (this.loginAttempts.size > 5_000) {
-      for (const [k, timestamps] of this.loginAttempts.entries()) {
-        const active = timestamps.filter((ts) => now - ts < windowMs);
-        if (active.length === 0) this.loginAttempts.delete(k);
-        else this.loginAttempts.set(k, active);
-      }
-      if (this.loginAttempts.size > 10_000) {
-        const oldestKey = this.loginAttempts.keys().next().value;
-        if (oldestKey !== undefined) this.loginAttempts.delete(oldestKey);
-      }
-    }
-    const recent = (this.loginAttempts.get(rateKey) ?? []).filter((ts) => now - ts < windowMs);
-    if (recent.length >= maxAttempts) {
-      throw new HttpException(
-        {
-          code: 'RATE_LIMITED',
-          message: 'Too many authentication attempts. Please try again later.',
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-    recent.push(now);
-    this.loginAttempts.set(rateKey, recent);
+  private async checkLoginRateLimit(
+    rateKey: string,
+    maxAttempts = 5,
+    windowMs = 60_000,
+  ): Promise<void> {
+    await this.redisSecurity.assertRateLimit({
+      key: `login:${rateKey}`,
+      maxAttempts,
+      windowMs,
+    });
   }
 
   private signAccessToken(params: {
@@ -123,7 +105,7 @@ export class AuthService {
     ipAddress?: string,
   ) {
     const rateKey = `${ipAddress || 'local'}:${input.identifier.trim().toLowerCase()}`;
-    this.checkLoginRateLimit(rateKey);
+    await this.checkLoginRateLimit(rateKey);
 
     const genericError = new UnauthorizedException({
       code: 'INVALID_CREDENTIALS',
@@ -372,6 +354,8 @@ export class AuthService {
           tx,
         );
       });
+      // OPEN-004: revoke active access JWT immediately (Redis-Live in redis mode; TTL map locally)
+      await this.redisSecurity.revokeSession(sessionId, this.config.DC_JWT_ACCESS_TTL_SECONDS);
     }
     return { revoked: true };
   }
@@ -484,7 +468,7 @@ export class AuthService {
   }
 
   clearRateLimitsForTests(): void {
-    this.loginAttempts.clear();
+    this.redisSecurity.clearForTests();
   }
 
   static computeTotpForTests(secretBase32: string): string {

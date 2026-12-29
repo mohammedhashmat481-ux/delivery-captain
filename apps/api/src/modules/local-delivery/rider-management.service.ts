@@ -37,6 +37,7 @@ import {
 } from '../../persistence/repositories/phase5.interfaces';
 import { MockNotificationAdapter, MockSmsAdapter } from '../adapters/adapters.module';
 import { AuditService } from '../audit/audit.module';
+import { RedisSecurityService } from '../redis-security/redis-security.module';
 import { IObjectStorageAdapter, OBJECT_STORAGE_ADAPTER } from '../storage/storage.module';
 
 const ALLOWED_RIDER_ONBOARDING_TRANSITIONS: Record<
@@ -155,6 +156,7 @@ export class RiderManagementService {
     private readonly notificationAdapter: MockNotificationAdapter,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(AppEnvConfig) private readonly config: AppEnvConfig,
+    @Inject(RedisSecurityService) private readonly redisSecurity: RedisSecurityService,
   ) {}
 
   /* ============================================================================
@@ -500,7 +502,7 @@ export class RiderManagementService {
         });
       }
 
-      const prepared = this.storage.prepareUpload({
+      const prepared = await this.storage.createSignedUploadUrl({
         purpose: 'RIDER_KYC',
         ownerId: rider.id,
         mimeType: input.mimeType,
@@ -732,7 +734,7 @@ export class RiderManagementService {
         message: 'Rider document not found.',
       });
     }
-    const access = this.storage.generatePrivateReadAccess({
+    const access = await this.storage.createSignedPrivateReadUrl({
       bucket: doc.storageBucket,
       objectKey: doc.objectKey,
       actorId: admin.sub,
@@ -881,6 +883,10 @@ export class RiderManagementService {
           },
           tx,
         );
+
+        if (decision === 'SUSPEND' && rider.userId) {
+          await this.redisSecurity.revokeUserTokens(rider.userId);
+        }
 
         return { rider: updated };
       },

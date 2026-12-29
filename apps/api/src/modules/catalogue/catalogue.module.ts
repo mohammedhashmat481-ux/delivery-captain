@@ -501,7 +501,7 @@ export class CatalogueService {
       requireApprovedSeller: true,
     });
 
-    const upload = this.storage.prepareUpload({
+    const upload = await this.storage.createSignedUploadUrl({
       purpose: 'PRODUCT_IMAGE',
       ownerId: `${access.sellerId}_${productId}`,
       mimeType: body.mimeType,

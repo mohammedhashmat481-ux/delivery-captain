@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AdaptersModule } from '../adapters/adapters.module';
 import { AuditModule } from '../audit/audit.module';
+import { CourierLogisticsModule } from '../courier-logistics/courier-logistics.module';
 import { FinancialFoundationModule } from '../financial-foundation/financial-foundation.module';
 import { OutboxModule } from '../outbox/outbox.module';
 import { RiskLimitsModule } from '../risk-limits/risk-limits.module';
@@ -22,6 +23,7 @@ import { OrderFulfilmentService } from './order-fulfilment.service';
     OutboxModule,
     RiskLimitsModule,
     AdaptersModule,
+    CourierLogisticsModule,
     FinancialFoundationModule,
     SellerOnboardingModule,
   ],

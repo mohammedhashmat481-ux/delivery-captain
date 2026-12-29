@@ -962,16 +962,17 @@ describe('Phase 5 Local Delivery Operations, Rider Management, Dispatch, OTP POD
         headers: { authorization: `Bearer ${rider2Token}` },
         payload: { dutyStatus: RiderDutyStatus.ONLINE },
       });
-      expect(suspendedOnline.statusCode).toBe(403);
-      expect(suspendedOnline.json().error.code).toBe('RIDER_SUSPENDED');
+      // Security hardening: rider suspension immediately revokes existing access JWTs (401 TOKEN_REVOKED)
+      expect(suspendedOnline.statusCode).toBe(401);
+      expect(suspendedOnline.json().error.code).toBe('TOKEN_REVOKED');
 
       const suspendedAccept = await app.inject({
         method: 'POST',
         url: `/api/dc/v1/rider/delivery-jobs/${foodJobId}/accept`,
         headers: { authorization: `Bearer ${rider2Token}` },
       });
-      expect(suspendedAccept.statusCode).toBe(403);
-      expect(suspendedAccept.json().error.code).toBe('RIDER_SUSPENDED');
+      expect(suspendedAccept.statusCode).toBe(401);
+      expect(suspendedAccept.json().error.code).toBe('TOKEN_REVOKED');
     });
   });
 });

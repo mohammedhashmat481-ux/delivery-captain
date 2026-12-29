@@ -206,13 +206,20 @@ export class InMemoryUserRepository implements IUserRepository {
   }
 
   async listPaginated(
-    filter: { status?: AccountStatus; sellerId?: string; search?: string },
+    filter: { status?: AccountStatus; sellerId?: string; search?: string; roleCodes?: RoleCode[] },
     pagination: PaginationParams<'createdAt' | 'fullName' | 'status'>,
   ): Promise<PaginatedResult<PersistedUser>> {
     await this.seedSyntheticTestUsers();
     const filtered = Array.from(this.users.values()).filter((u) => {
       if (filter.status && u.status !== filter.status) return false;
       if (filter.sellerId && u.sellerId !== filter.sellerId) return false;
+      if (
+        filter.roleCodes &&
+        filter.roleCodes.length > 0 &&
+        !u.roles.some((r) => filter.roleCodes!.includes(r))
+      ) {
+        return false;
+      }
       if (filter.search) {
         const q = filter.search.toLowerCase();
         if (!u.fullName.toLowerCase().includes(q) && !(u.email?.toLowerCase().includes(q) ?? false)) {

@@ -17,7 +17,7 @@ import {
   SupportCaseStatus,
 } from '@dc/shared-types';
 import { AuthenticatedPrincipal } from '../../common/guards';
-import { buildPaginatedResult, parsePaginationQuery } from '../../common/pagination';
+import { parsePaginationQuery } from '../../common/pagination';
 import { TRANSACTION_MANAGER, TransactionManager } from '../../persistence/prisma/prisma.service';
 import { IUserRepository, USER_REPOSITORY } from '../../persistence/repositories/interfaces';
 import {
@@ -33,6 +33,7 @@ import {
   PHASE9_ADMIN_PLATFORM_REPOSITORY,
 } from '../../persistence/repositories/phase9.interfaces';
 import { AuditService } from '../audit/audit.module';
+import { RedisSecurityService } from '../redis-security/redis-security.module';
 import { RolesService } from '../roles/roles.module';
 
 @Injectable()
@@ -46,6 +47,7 @@ export class AdminPlatformGovernanceService {
     @Inject(TRANSACTION_MANAGER) private readonly txManager: TransactionManager,
     @Inject(RolesService) private readonly rolesService: RolesService,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(RedisSecurityService) private readonly redisSecurity: RedisSecurityService,
   ) {}
 
   /* ============================================================================
@@ -66,12 +68,12 @@ export class AdminPlatformGovernanceService {
     const search =
       typeof query.search === 'string' && query.search.trim() ? query.search.trim() : undefined;
 
-    const allUsers = await this.userRepo.listPaginated(
-      { status, search },
-      { page: 1, limit: 1000, skip: 0, sortBy: pagination.sortBy, sortOrder: pagination.sortOrder },
+    // OPEN-005: push role filter & pagination down to the database query
+    const pageResult = await this.userRepo.listPaginated(
+      { status, search, roleCodes: [RoleCode.CUSTOMER] },
+      pagination,
     );
-    const customers = allUsers.items.filter((u) => u.roles.includes(RoleCode.CUSTOMER));
-    const sliced = customers.slice(pagination.skip, pagination.skip + pagination.limit).map((u) => ({
+    const items = pageResult.items.map((u) => ({
       id: u.id,
       fullName: u.fullName,
       email: u.email,
@@ -80,8 +82,7 @@ export class AdminPlatformGovernanceService {
       createdAt: u.createdAt,
     }));
 
-    const pageResult = buildPaginatedResult(sliced, customers.length, pagination);
-    return { customers: pageResult.items, pagination: pageResult.pagination };
+    return { customers: items, pagination: pageResult.pagination };
   }
 
   async getCustomerDetail(principal: AuthenticatedPrincipal, customerUserId: string) {
@@ -170,6 +171,11 @@ export class AdminPlatformGovernanceService {
       );
     });
 
+    // OPEN-004: immediately revoke active access JWTs when suspending/deactivating a customer
+    if (body.status !== AccountStatus.ACTIVE) {
+      await this.redisSecurity.revokeUserTokens(customerUserId);
+    }
+
     return { customerUserId, previousStatus, status: body.status };
   }
 
@@ -189,12 +195,15 @@ export class AdminPlatformGovernanceService {
     );
     const search =
       typeof query.search === 'string' && query.search.trim() ? query.search.trim() : undefined;
-    const all = await this.userRepo.listPaginated(
-      { search },
-      { page: 1, limit: 500, skip: 0, sortBy: pagination.sortBy, sortOrder: pagination.sortOrder },
+    const adminRoleCodes = this.rolesService
+      .listRoles()
+      .map((r) => r.code)
+      .filter((code) => this.rolesService.isAdminRole([code]));
+    const pageResult = await this.userRepo.listPaginated(
+      { search, roleCodes: adminRoleCodes },
+      pagination,
     );
-    const admins = all.items.filter((u) => this.rolesService.isAdminRole(u.roles));
-    const sliced = admins.slice(pagination.skip, pagination.skip + pagination.limit).map((u) => ({
+    const items = pageResult.items.map((u) => ({
       id: u.id,
       fullName: u.fullName,
       email: u.email,
@@ -203,8 +212,7 @@ export class AdminPlatformGovernanceService {
       roles: u.roles,
       createdAt: u.createdAt,
     }));
-    const pageResult = buildPaginatedResult(sliced, admins.length, pagination);
-    return { adminUsers: pageResult.items, pagination: pageResult.pagination };
+    return { adminUsers: items, pagination: pageResult.pagination };
   }
 
   async assignAdminRole(
@@ -298,6 +306,9 @@ export class AdminPlatformGovernanceService {
         tx,
       );
     });
+    if (body.status !== AccountStatus.ACTIVE) {
+      await this.redisSecurity.revokeUserTokens(targetUserId);
+    }
     return { userId: targetUserId, previousStatus, status: body.status };
   }
 

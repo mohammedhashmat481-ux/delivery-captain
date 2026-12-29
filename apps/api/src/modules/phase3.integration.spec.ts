@@ -371,8 +371,9 @@ describe('Phase 3 Seller Onboarding, Branches, Staff, Categories, Catalogue, Inv
           supportedFulfilmentModes: [FulfilmentMode.LOCAL_STORE_DELIVERY],
         },
       });
-      expect(suspendedBlocked.statusCode).toBe(403);
-      expect(suspendedBlocked.json().error.code).toBe('SELLER_ACCOUNT_SUSPENDED');
+      // Security hardening: seller suspension immediately revokes existing access JWTs (401 TOKEN_REVOKED)
+      expect(suspendedBlocked.statusCode).toBe(401);
+      expect(suspendedBlocked.json().error.code).toBe('TOKEN_REVOKED');
 
       const reactivated = await app.inject({
         method: 'POST',

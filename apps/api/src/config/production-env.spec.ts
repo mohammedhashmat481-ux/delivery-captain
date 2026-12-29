@@ -18,6 +18,9 @@ const validProductionEnv: NodeJS.ProcessEnv = {
   DC_REDIS_QUEUE_PASSWORD: 'prod_redis_queue_unique_strong_password',
   DC_MINIO_APP_ACCESS_KEY: 'dc_minio_prod_app',
   DC_MINIO_APP_SECRET_KEY: 'prod_minio_unique_strong_secret_key',
+  DC_REDIS_SECURITY_MODE: 'redis',
+  DC_RATE_LIMIT_FAIL_MODE: 'closed',
+  DC_STORAGE_DRIVER: 'minio',
   DATABASE_URL:
     'postgresql://dc_app_prod:unique_pass@dc-prod-postgres:5432/deliverycaptain_prod?schema=deliverycaptain&connection_limit=20&pool_timeout=10',
 };
@@ -104,6 +107,27 @@ describe('Phase 13 Production Environment & Logging Guards', () => {
         DC_MINIO_APP_ACCESS_KEY: 'dc_minio_app_staging',
       }),
     ).toThrow(/dedicated production MinIO credentials/);
+
+    expect(() =>
+      loadAppConfig({
+        ...validProductionEnv,
+        DC_REDIS_SECURITY_MODE: 'in-memory',
+      }),
+    ).toThrow(/DC_REDIS_SECURITY_MODE=redis/);
+
+    expect(() =>
+      loadAppConfig({
+        ...validProductionEnv,
+        DC_RATE_LIMIT_FAIL_MODE: 'open',
+      }),
+    ).toThrow(/DC_RATE_LIMIT_FAIL_MODE=closed/);
+
+    expect(() =>
+      loadAppConfig({
+        ...validProductionEnv,
+        DC_STORAGE_DRIVER: 'mock',
+      }),
+    ).toThrow(/DC_STORAGE_DRIVER=minio/);
   });
 
   it('redacts sensitive secrets, tokens, signatures, and PII in structured logs', () => {
